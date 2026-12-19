@@ -378,29 +378,33 @@ export async function run(env = process.env) {
     }
   }
 
-  // apagar no Facebook: só quando o post tem "delete_requested": ["facebook"] (o Instagram não permite apagar por API)
+  // apagar: só quando o post tem "delete_requested": ["facebook", "instagram"] (um ou os dois)
+  // Instagram: DELETE /{ig-media-id} (precisa da permissão instagram_manage_contents no token)
   for (const post of posts) {
-    if (!Array.isArray(post.delete_requested) || !post.delete_requested.includes('facebook')) continue;
-    const r = post.results?.facebook;
-    if (!r || r.deleted_at || CFG.dry) continue;
-    const holders = r.items ? r.items : [r];
-    const todo = holders.filter((x) => x.status === 'published' && x.result?.id && !x.deleted_at && (x.delete_attempts || 0) < 2);
-    if (!todo.length) continue;
-    const client = clients[post.client];
-    const page = client && pages[client.page_id];
-    if (!page) { r.delete_error = 'sem token para a Página desse cliente'; savePost(post); persist(`delete-erro ${post.id}`); continue; }
-    const errs = [];
-    for (const x of todo) {
-      x.delete_attempts = (x.delete_attempts || 0) + 1;
-      try {
-        await safe(() => call(`${CFG.graph}/${x.result.id}`, { method: 'DELETE', token: page.token }));
-        x.deleted_at = new Date().toISOString();
-        log(`apagado no Facebook: ${post.id}`);
-      } catch (e) { errs.push(e.message); log(`ERRO ao apagar ${post.id}/facebook`); }
+    if (!Array.isArray(post.delete_requested) || CFG.dry) continue;
+    for (const target of ['facebook', 'instagram']) {
+      if (!post.delete_requested.includes(target)) continue;
+      const r = post.results?.[target];
+      if (!r || r.deleted_at) continue;
+      const holders = r.items ? r.items : [r];
+      const todo = holders.filter((x) => x.status === 'published' && x.result?.id && !x.deleted_at && (x.delete_attempts || 0) < 2);
+      if (!todo.length) continue;
+      const client = clients[post.client];
+      const page = client && pages[client.page_id];
+      if (!page) { r.delete_error = 'sem token para a Página desse cliente'; savePost(post); persist(`delete-erro ${post.id}`); continue; }
+      const errs = [];
+      for (const x of todo) {
+        x.delete_attempts = (x.delete_attempts || 0) + 1;
+        try {
+          await safe(() => call(`${CFG.graph}/${x.result.id}`, { method: 'DELETE', token: page.token }));
+          x.deleted_at = new Date().toISOString();
+          log(`apagado no ${target}: ${post.id}`);
+        } catch (e) { errs.push(e.message); log(`ERRO ao apagar ${post.id}/${target}`); }
+      }
+      if (holders.filter((x) => x.status === 'published').every((x) => x.deleted_at)) { r.deleted_at = new Date().toISOString(); delete r.delete_error; }
+      else r.delete_error = errs.join('; ') || 'não apagou tudo';
+      savePost(post); persist(`delete ${post.id} ${target}`);
     }
-    if (holders.filter((x) => x.status === 'published').every((x) => x.deleted_at)) { r.deleted_at = new Date().toISOString(); delete r.delete_error; }
-    else r.delete_error = errs.join('; ') || 'não apagou tudo';
-    savePost(post); persist(`delete ${post.id}`);
   }
 
   for (const post of posts) {

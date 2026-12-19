@@ -196,17 +196,17 @@ assert.match(sh(work, 'log', '-1', '--format=%s'), /.+/);
   const f = path.join(work, 'posts', 'p1.json');
   const p = JSON.parse(fs.readFileSync(f, 'utf8'));
   assert.equal(p.results.facebook.status, 'published');
-  p.delete_requested = ['facebook'];
+  p.delete_requested = ['facebook', 'instagram'];
   fs.writeFileSync(f, JSON.stringify(p));
   sh(work, 'add', '-A'); sh(work, 'commit', '-qm', 'pedir apagar'); sh(work, 'push', '-q', 'origin', 'HEAD');
   const dels = () => calls.filter((c) => c.startsWith('DELETE ')).length;
   const d0 = dels();
   await run(env);
-  assert.equal(dels() - d0, 1, 'apagou uma vez no Facebook');
-  assert.ok(read('p1').results.facebook.deleted_at, 'registrou que apagou');
-  assert.equal(read('p1').results.instagram.deleted_at, undefined, 'Instagram não é tocado');
+  assert.equal(dels() - d0, 2, 'apagou uma vez em cada rede');
+  assert.ok(read('p1').results.facebook.deleted_at && read('p1').results.instagram.deleted_at, 'registrou que apagou');
   await run(env);
-  assert.equal(dels() - d0, 1, 'não apaga de novo');
+  assert.equal(dels() - d0, 2, 'não apaga de novo');
+  assert.ok(calls.some((c) => c.startsWith('DELETE graph.facebook.com/') ), 'usa graph.facebook.com');
 }
 
 console.log('TODOS OS TESTES PASSARAM');
