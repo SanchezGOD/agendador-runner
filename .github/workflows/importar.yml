@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Instalar redimensionador de imagens
+        run: npm install --no-save --no-audit --no-fund sharp
       - name: Importar o que já está publicado nas contas (só leitura)
         env:
           META_PAGE_TOKENS: ${{ secrets.META_PAGE_TOKENS }}

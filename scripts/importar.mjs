@@ -32,11 +32,13 @@ async function listar(url, params, token, max = MAX_ITEMS) {
   return out.slice(0, max);
 }
 
-function miniatura(buf, lado, q) {
+let sharp = null;
+async function miniatura(buf, lado, q) {
   try {
-    const out = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-vf', `scale='min(${lado},iw)':-2`, '-frames:v', '1', '-f', 'image2', '-c:v', 'mjpeg', '-q:v', String(q), 'pipe:1'], { input: buf, maxBuffer: 20e6 });
+    if (!sharp) sharp = (await import('sharp')).default;
+    const out = await sharp(buf).resize({ width: lado, withoutEnlargement: true }).jpeg({ quality: q }).toBuffer();
     return 'data:image/jpeg;base64,' + out.toString('base64');
-  } catch (e) { DIAG.ffmpeg = String(e.stderr || e.message).split('\n')[0].slice(0, 120); return null; }
+  } catch (e) { DIAG.imagem = String(e.message).split('\n')[0].slice(0, 120); return null; }
 }
 const DIAG = {};
 async function baixar(url) {
@@ -125,7 +127,7 @@ export async function importar(env = process.env) {
       let thumb = ant?.thumb || null, big = ant?.big || null;
       if (!thumb && i.src) {
         const buf = await baixar(i.src);
-        if (buf) { thumb = miniatura(buf, 150, 6); big = miniatura(buf, 400, 5); }
+        if (buf) { thumb = await miniatura(buf, 150, 60); big = await miniatura(buf, 400, 55); }
       }
       const { src, ...resto } = i;
       final.push({ ...resto, thumb, big });
