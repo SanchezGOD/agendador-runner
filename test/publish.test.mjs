@@ -42,6 +42,7 @@ globalThis.fetch = async (url, init = {}) => {
   const method = init.method || 'GET';
   calls.push(`${method} ${u.host}${p}`);
   const ok = (o) => new Response(JSON.stringify(o), { status: 200 });
+  if (method === 'DELETE') return ok({ success: true });
   const body = init.body instanceof URLSearchParams ? Object.fromEntries(init.body) : init.body instanceof FormData ? Object.fromEntries([...init.body].map(([k, v]) => [k, typeof v === 'string' ? v : '<file>'])) : {};
   if (p === '/PAGE/photos') return body.published === 'false' ? ok({ id: 'ph1' }) : ok({ id: 'ph2', post_id: 'PAGE_ph2' });
   if (p === '/ph1') return ok({ images: [{ source: 'https://cdn.exemplo/x.jpg' }] });
@@ -189,6 +190,24 @@ assert.equal(calls.filter((c) => c.endsWith('/PAGE/photos')).length - photosBefo
 assert.equal(read('plantao').results.facebook.status, 'published');
 assert.ok(Date.now() - t0 >= 2500, 'esperou o horário, não publicou antes');
 assert.match(sh(work, 'log', '-1', '--format=%s'), /.+/);
+
+// 8) apagar no Facebook
+{
+  const f = path.join(work, 'posts', 'p1.json');
+  const p = JSON.parse(fs.readFileSync(f, 'utf8'));
+  assert.equal(p.results.facebook.status, 'published');
+  p.delete_requested = ['facebook'];
+  fs.writeFileSync(f, JSON.stringify(p));
+  sh(work, 'add', '-A'); sh(work, 'commit', '-qm', 'pedir apagar'); sh(work, 'push', '-q', 'origin', 'HEAD');
+  const dels = () => calls.filter((c) => c.startsWith('DELETE ')).length;
+  const d0 = dels();
+  await run(env);
+  assert.equal(dels() - d0, 1, 'apagou uma vez no Facebook');
+  assert.ok(read('p1').results.facebook.deleted_at, 'registrou que apagou');
+  assert.equal(read('p1').results.instagram.deleted_at, undefined, 'Instagram não é tocado');
+  await run(env);
+  assert.equal(dels() - d0, 1, 'não apaga de novo');
+}
 
 console.log('TODOS OS TESTES PASSARAM');
 console.log('chamadas simuladas à Meta:', calls.length);
