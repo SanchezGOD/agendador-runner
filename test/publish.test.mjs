@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { run, validate } from '../scripts/publish.mjs';
+import { run, loop, validate } from '../scripts/publish.mjs';
 
 const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agendador-'));
@@ -170,6 +170,25 @@ assert.equal(seq.status, 'published');
 const after = storyCalls;
 await run(env);
 assert.equal(storyCalls, after, 'nada repetido');
+
+// 7) plantão: fica de pé, puxa post novo do GitHub no meio do caminho e publica na hora, uma vez só
+const other = path.join(tmp, 'outro');
+execFileSync('git', ['clone', '-q', remote, other], { stdio: 'ignore' });
+sh(other, 'config', 'user.name', 't'); sh(other, 'config', 'user.email', 't@t');
+const dueAt = new Date(Date.now() + 3000).toISOString();
+fs.writeFileSync(path.join(other, 'posts', 'plantao.json'), JSON.stringify({
+  id: 'plantao', client: 'cli', type: 'post', targets: ['facebook'], caption: 'oi', media: ['media/cli/a.jpg'], scheduled_at: dueAt, status: 'scheduled', results: {},
+}));
+sh(other, 'add', '-A'); sh(other, 'commit', '-qm', 'novo post'); sh(other, 'push', '-q', 'origin', 'HEAD');
+const envLoop = { ...env }; delete envLoop.NOW_ISO;
+const photosBefore = calls.filter((c) => c.endsWith('/PAGE/photos')).length;
+const t0 = Date.now();
+const tot = await loop(envLoop, { minutes: 0.15, intervalMs: 400 });
+assert.equal(tot.published, 1, 'publicou o post novo');
+assert.equal(calls.filter((c) => c.endsWith('/PAGE/photos')).length - photosBefore, 1, 'uma publicação só, sem repetir');
+assert.equal(read('plantao').results.facebook.status, 'published');
+assert.ok(Date.now() - t0 >= 2500, 'esperou o horário, não publicou antes');
+assert.match(sh(work, 'log', '-1', '--format=%s'), /.+/);
 
 console.log('TODOS OS TESTES PASSARAM');
 console.log('chamadas simuladas à Meta:', calls.length);

@@ -348,6 +348,7 @@ export async function run(env = process.env) {
     pollDelayMs: Number(env.POLL_DELAY_MS || 5000),
     pollTries: Number(env.POLL_TRIES || 40),
     now: env.NOW_ISO ? Date.parse(env.NOW_ISO) : Date.now(),
+    quiet: env.QUIET === '1',
   };
   CFG.graph = `https://graph.facebook.com/${CFG.version}`;
   if (CFG.persist) {
@@ -427,11 +428,35 @@ export async function run(env = process.env) {
       savePost(post); persist(`seq ${r.status} ${post.id} ${target}`);
     }
   }
-  log(`resumo: publicados=${summary.published} falhas=${summary.failed} incertos=${summary.unknown} perdidos=${summary.missed}`);
+  if (!CFG.quiet || summary.published + summary.failed + summary.unknown + summary.missed > 0) {
+    log(`resumo: publicados=${summary.published} falhas=${summary.failed} incertos=${summary.unknown} perdidos=${summary.missed}`);
+  }
   return summary;
 }
 
+// Modo "plantão": fica de pé por N minutos, puxa posts novos do GitHub e publica na hora certa
+// (o cron do GitHub atrasa de 5 a 30+ min; este laço não depende dele depois de iniciado).
+export async function loop(env = process.env, { minutes = 330, intervalMs = 20000 } = {}) {
+  const end = Date.now() + minutes * 60e3;
+  const dataDir = path.resolve(env.DATA_DIR || 'data');
+  const total = { published: 0, failed: 0, unknown: 0, missed: 0 };
+  log(`plantão iniciado (${minutes} min, olhando a cada ${Math.round(intervalMs / 1000)}s)`);
+  while (Date.now() < end) {
+    if (env.PERSIST_GIT !== '0') {
+      try { execFileSync('git', ['pull', '--rebase', '--autostash', 'origin', 'HEAD'], { cwd: dataDir, stdio: 'ignore' }); }
+      catch { log('aviso: não consegui atualizar os posts do GitHub nesta volta'); }
+    }
+    const s = await run({ ...env, QUIET: '1' });
+    for (const k of Object.keys(total)) total[k] += s[k];
+    if (s.failed + s.unknown + s.missed > 0) break; // sai já: o GitHub avisa por e-mail e o próximo plantão assume
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  log(`plantão encerrado: publicados=${total.published} falhas=${total.failed} incertos=${total.unknown} perdidos=${total.missed}`);
+  return total;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  run().then((s) => { process.exit(s.failed + s.unknown + s.missed > 0 ? 1 : 0); })
+  const go = process.env.LOOP_MINUTES ? loop(process.env, { minutes: Number(process.env.LOOP_MINUTES) }) : run();
+  go.then((s) => { process.exit(s.failed + s.unknown + s.missed > 0 ? 1 : 0); })
     .catch((e) => { console.error('falha geral do robô:', e.message); process.exit(2); });
 }
