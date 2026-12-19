@@ -36,15 +36,16 @@ function miniatura(buf, lado, q) {
   try {
     const out = execFileSync('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-vf', `scale='min(${lado},iw)':-2`, '-frames:v', '1', '-f', 'image2', '-c:v', 'mjpeg', '-q:v', String(q), 'pipe:1'], { input: buf, maxBuffer: 20e6 });
     return 'data:image/jpeg;base64,' + out.toString('base64');
-  } catch { return null; }
+  } catch (e) { DIAG.ffmpeg = String(e.stderr || e.message).split('\n')[0].slice(0, 120); return null; }
 }
+const DIAG = {};
 async function baixar(url) {
   if (!url) return null;
   try {
     const res = await fetch(url);
-    if (!res.ok) return null;
+    if (!res.ok) { DIAG.http = res.status; return null; }
     return Buffer.from(await res.arrayBuffer());
-  } catch { return null; }
+  } catch (e) { DIAG.fetch = e.message.slice(0, 80); return null; }
 }
 
 function idsNossos(dataDir) {
@@ -134,6 +135,7 @@ export async function importar(env = process.env) {
     total += final.length;
   }
   log(`importados: ${total} itens, ${falhas} falha(s)`);
+  if (Object.keys(DIAG).length) log('diagnóstico das miniaturas:', JSON.stringify(DIAG));
 
   if (env.PERSIST_GIT !== '0') {
     const git = (a) => execFileSync('git', a, { cwd: dataDir, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
