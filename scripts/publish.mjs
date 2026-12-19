@@ -119,10 +119,19 @@ async function fbVideoSession(page, edge, m, description, ctx) {
   return { id: start.video_id, note: 'processando na Meta' };
 }
 
-async function publishFacebook(post, page, ctx) {
-  const m = mediaInfo(post.media[0]);
-  const caption = post.caption || '';
-  if (post.type === 'post' && m.kind === 'image') {
+async function publishFacebook(unit, page, ctx) {
+  if (unit.type === 'carousel') {
+    const ids = [];
+    for (const rel of unit.media) ids.push(await fbPhotoUnpublished(page, mediaInfo(rel)));
+    const params = { message: unit.caption || '' };
+    ids.forEach((id, i) => { params[`attached_media[${i}]`] = JSON.stringify({ media_fbid: id }); });
+    ctx.stage = 'committing';
+    const r = await call(`${CFG.graph}/${page.id}/feed`, { method: 'POST', params, token: page.token });
+    return { id: r.id };
+  }
+  const m = mediaInfo(unit.media[0]);
+  const caption = unit.caption || '';
+  if (unit.type === 'post' && m.kind === 'image') {
     const form = new FormData();
     form.set('source', new Blob([readBuf(m)]), m.name);
     form.set('caption', caption);
@@ -131,7 +140,7 @@ async function publishFacebook(post, page, ctx) {
     const r = await call(`${CFG.graph}/${page.id}/photos`, { method: 'POST', form, token: page.token });
     return { id: r.post_id || r.id };
   }
-  if (post.type === 'post' && m.kind === 'video') {
+  if (unit.type === 'post' && m.kind === 'video') {
     const form = new FormData();
     form.set('source', new Blob([readBuf(m)]), m.name);
     form.set('description', caption);
@@ -139,15 +148,15 @@ async function publishFacebook(post, page, ctx) {
     const r = await call(`${CFG.graph}/${page.id}/videos`, { method: 'POST', form, token: page.token });
     return { id: r.id };
   }
-  if (post.type === 'reel') return fbVideoSession(page, 'video_reels', m, caption, ctx);
-  if (post.type === 'story' && m.kind === 'image') {
+  if (unit.type === 'reel') return fbVideoSession(page, 'video_reels', m, caption, ctx);
+  if (unit.type === 'story' && m.kind === 'image') {
     const photoId = await fbPhotoUnpublished(page, m);
     ctx.stage = 'committing';
     const r = await call(`${CFG.graph}/${page.id}/photo_stories`, { method: 'POST', params: { photo_id: photoId }, token: page.token });
     return { id: r.post_id || photoId };
   }
-  if (post.type === 'story' && m.kind === 'video') return fbVideoSession(page, 'video_stories', m, '', ctx);
-  throw new MetaError(`combinação não suportada no Facebook: ${post.type}/${m.kind}`);
+  if (unit.type === 'story' && m.kind === 'video') return fbVideoSession(page, 'video_stories', m, '', ctx);
+  throw new MetaError(`combinação não suportada no Facebook: ${unit.type}/${m.kind}`);
 }
 
 // ---------- Instagram ----------
@@ -161,32 +170,54 @@ async function igWaitReady(containerId, token) {
   throw new MetaError('Instagram demorou demais para processar a mídia');
 }
 
-async function publishInstagram(post, page, igId, ctx) {
-  const m = mediaInfo(post.media[0]);
-  const isStory = post.type === 'story';
-  const base = isStory ? {} : { caption: post.caption || '' };
-  let container;
+async function igUploadVideo(container, m, token) {
+  const buf = readBuf(m);
+  const target = container.uri || `https://rupload.facebook.com/ig-api-upload/${CFG.version}/${container.id}`;
+  const up = await safe(() => call(target, {
+    method: 'POST',
+    headers: { Authorization: `OAuth ${token}`, offset: '0', file_size: String(buf.length) },
+    body: buf,
+  }));
+  if (up.success === false) throw new MetaError('upload do vídeo recusado pelo Instagram');
+}
+
+async function igCreateContainer(page, igId, m, extra) {
   if (m.kind === 'image') {
     // o Instagram só aceita imagem por link público: sobe como foto NÃO publicada na Página
     const photoId = await fbPhotoUnpublished(page, m);
     const info = await safe(() => call(`${CFG.graph}/${photoId}`, { params: { fields: 'images' }, token: page.token }));
     const url = info.images?.[0]?.source;
     if (!url) throw new MetaError('não consegui o link temporário da imagem');
-    const params = { ...base, image_url: url };
-    if (isStory) params.media_type = 'STORIES';
-    container = await safe(() => call(`${CFG.graph}/${igId}/media`, { method: 'POST', params, token: page.token }));
-  } else {
-    const buf = readBuf(m);
-    const params = { ...base, media_type: isStory ? 'STORIES' : 'REELS', upload_type: 'resumable' };
-    if (!isStory) params.share_to_feed = 'true';
-    container = await safe(() => call(`${CFG.graph}/${igId}/media`, { method: 'POST', params, token: page.token }));
-    const target = container.uri || `https://rupload.facebook.com/ig-api-upload/${CFG.version}/${container.id}`;
-    const up = await safe(() => call(target, {
-      method: 'POST',
-      headers: { Authorization: `OAuth ${page.token}`, offset: '0', file_size: String(buf.length) },
-      body: buf,
+    return safe(() => call(`${CFG.graph}/${igId}/media`, { method: 'POST', params: { ...extra.image, image_url: url }, token: page.token }));
+  }
+  const container = await safe(() => call(`${CFG.graph}/${igId}/media`, { method: 'POST', params: { ...extra.video, upload_type: 'resumable' }, token: page.token }));
+  await igUploadVideo(container, m, page.token);
+  return container;
+}
+
+async function publishInstagram(unit, page, igId, ctx) {
+  let container;
+  if (unit.type === 'carousel') {
+    const children = [];
+    for (const rel of unit.media) {
+      const c = await igCreateContainer(page, igId, mediaInfo(rel), {
+        image: { is_carousel_item: 'true' },
+        video: { media_type: 'VIDEO', is_carousel_item: 'true' },
+      });
+      await igWaitReady(c.id, page.token);
+      children.push(c.id);
+    }
+    container = await safe(() => call(`${CFG.graph}/${igId}/media`, {
+      method: 'POST', params: { media_type: 'CAROUSEL', children: children.join(','), caption: unit.caption || '' }, token: page.token,
     }));
-    if (up.success === false) throw new MetaError('upload do vídeo recusado pelo Instagram');
+  } else {
+    const m = mediaInfo(unit.media[0]);
+    const isStory = unit.type === 'story';
+    const base = isStory ? {} : { caption: unit.caption || '' };
+    container = await igCreateContainer(page, igId, m, {
+      image: { ...base, ...(isStory ? { media_type: 'STORIES' } : {}) },
+      video: { ...base, media_type: isStory ? 'STORIES' : 'REELS', ...(isStory ? {} : { share_to_feed: 'true' }) },
+    });
   }
   await igWaitReady(container.id, page.token);
   ctx.stage = 'committing';
@@ -202,21 +233,23 @@ async function publishInstagram(post, page, igId, ctx) {
 // ---------- validação ----------
 export function validate(post) {
   const errs = [];
-  if (!['post', 'reel', 'story'].includes(post.type)) errs.push(`tipo inválido: ${post.type}`);
+  const n = Array.isArray(post.media) ? post.media.length : 0;
+  if (!['post', 'reel', 'story', 'carousel'].includes(post.type)) errs.push(`tipo inválido: ${post.type}`);
   if (!Array.isArray(post.targets) || !post.targets.length) errs.push('sem destinos');
   for (const t of post.targets || []) if (!['facebook', 'instagram'].includes(t)) errs.push(`destino inválido: ${t}`);
-  if (!Array.isArray(post.media) || post.media.length !== 1) errs.push('use exatamente 1 arquivo de mídia (carrossel ainda não suportado)');
+  if (['post', 'reel'].includes(post.type) && n !== 1) errs.push(`${post.type} usa exatamente 1 arquivo`);
+  if (post.type === 'story' && (n < 1 || n > 50)) errs.push('story usa de 1 a 50 arquivos (sequência)');
+  if (post.type === 'carousel' && (n < 2 || n > 10)) errs.push('carrossel usa de 2 a 10 arquivos');
   if (Number.isNaN(Date.parse(post.scheduled_at))) errs.push('data inválida');
-  const m = post.media?.[0] ? mediaInfo(post.media[0]) : null;
-  if (m) {
-    if (!m.kind) errs.push(`formato não suportado: ${m.ext}`);
-    else if (!fs.existsSync(m.abs)) errs.push(`arquivo não encontrado: ${m.rel}`);
-    else {
-      const mb = fs.statSync(m.abs).size / 1048576;
-      if (m.kind === 'image' && mb > 8) errs.push(`imagem com ${mb.toFixed(1)}MB (máx. 8MB)`);
-      if (m.kind === 'video' && mb > 500) errs.push(`vídeo com ${mb.toFixed(0)}MB (máx. 500MB)`);
-      if (post.type === 'reel' && m.kind !== 'video') errs.push('reel precisa de vídeo');
-    }
+  for (const rel of post.media || []) {
+    const m = mediaInfo(rel);
+    if (!m.kind) { errs.push(`formato não suportado: ${m.ext}`); continue; }
+    if (!fs.existsSync(m.abs)) { errs.push(`arquivo não encontrado: ${m.rel}`); continue; }
+    const mb = fs.statSync(m.abs).size / 1048576;
+    if (m.kind === 'image' && mb > 8) errs.push(`imagem ${m.name} com ${mb.toFixed(1)}MB (máx. 8MB)`);
+    if (m.kind === 'video' && mb > 500) errs.push(`vídeo ${m.name} com ${mb.toFixed(0)}MB (máx. 500MB)`);
+    if (post.type === 'reel' && m.kind !== 'video') errs.push('reel precisa de vídeo');
+    if (post.type === 'carousel' && m.kind === 'video' && (post.targets || []).includes('facebook')) errs.push('carrossel com vídeo só funciona no Instagram (tire o facebook dos destinos)');
   }
   if ((post.targets || []).includes('instagram')) {
     const c = post.caption || '';
@@ -270,6 +303,39 @@ function loadPosts() {
   });
 }
 
+async function attemptUnit(post, target, holder, unit, creds, igId, summary, label) {
+  // claim: grava e dá push ANTES de falar com a Meta (no máximo uma vez por unidade)
+  holder.status = 'publishing'; holder.attempts = (holder.attempts || 0) + 1;
+  holder.claimed_at = new Date().toISOString(); delete holder.error;
+  savePost(post);
+  if (!persist(`claim ${post.id} ${target} ${label}`.trim())) {
+    holder.status = 'failed'; holder.attempts -= 1;
+    holder.error = 'não consegui gravar o estado no GitHub; nada foi publicado';
+    savePost(post); summary.failed++;
+    log(`ERRO ${post.id}/${target}${label}: claim não gravado`);
+    return holder.status;
+  }
+  const ctx = { stage: 'preparing' };
+  try {
+    const out = target === 'facebook'
+      ? await publishFacebook(unit, creds, ctx)
+      : await publishInstagram(unit, creds, igId, ctx);
+    holder.status = 'published'; holder.result = out; holder.published_at = new Date().toISOString();
+    summary.published++; log(`OK ${post.id}/${target}${label}`);
+  } catch (e) {
+    const ambiguous = ctx.stage === 'committing' && (e.network || e.transient);
+    holder.status = ambiguous ? 'unknown' : 'failed';
+    holder.error = ambiguous
+      ? `resposta incerta da Meta no envio final (${e.message}); conferir na rede antes de reagendar`
+      : `${e.message}${e.code ? ` (código ${e.code})` : ''}`;
+    summary[ambiguous ? 'unknown' : 'failed']++;
+    log(`${ambiguous ? 'ALERTA' : 'ERRO'} ${post.id}/${target}${label}: ${e.code ? `código ${e.code}` : 'falha'}`);
+  }
+  savePost(post);
+  if (!persist(`${holder.status} ${post.id} ${target} ${label}`.trim())) log(`ALERTA ${post.id}: resultado não gravado no GitHub`);
+  return holder.status;
+}
+
 // ---------- principal ----------
 export async function run(env = process.env) {
   CFG = {
@@ -293,17 +359,21 @@ export async function run(env = process.env) {
   const posts = loadPosts().sort((a, b) => Date.parse(a.scheduled_at) - Date.parse(b.scheduled_at));
   const summary = { published: 0, failed: 0, unknown: 0, missed: 0 };
 
-  // recuperação: alvo que ficou "publishing" = execução interrompida -> não repostar
+  // recuperação: unidade que ficou "publishing" = execução interrompida -> não repostar
   for (const post of posts) {
     for (const t of post.targets || []) {
       const r = post.results[t];
-      if (r?.status === 'publishing') {
-        r.status = 'unknown';
-        r.error = 'execução interrompida no meio da publicação: conferir manualmente na rede antes de reagendar';
-        savePost(post); persist(`unknown ${post.id}`);
-        summary.unknown++;
-        log(`ALERTA ${post.id}/${t}: estado incerto`);
+      if (!r) continue;
+      let hit = false;
+      for (const h of [r, ...(r.items || [])]) {
+        if (h.status === 'publishing') {
+          h.status = 'unknown';
+          h.error = 'execução interrompida no meio da publicação: conferir manualmente na rede antes de reagendar';
+          hit = true; summary.unknown++;
+          log(`ALERTA ${post.id}/${t}: estado incerto`);
+        }
       }
+      if (hit) { r.status = 'unknown'; savePost(post); persist(`unknown ${post.id}`); }
     }
   }
 
@@ -334,35 +404,27 @@ export async function run(env = process.env) {
         continue;
       }
       if (CFG.dry) { log(`[dry-run] publicaria ${post.id} em ${target}`); continue; }
+      const creds = { id: client.page_id, token: page.token };
 
-      // claim: grava e dá push ANTES de falar com a Meta
-      r.status = 'publishing'; r.attempts += 1; r.claimed_at = new Date().toISOString(); delete r.error;
-      savePost(post);
-      if (!persist(`claim ${post.id} ${target}`)) {
-        r.status = 'failed'; r.attempts -= 1; r.error = 'não consegui gravar o estado no GitHub; nada foi publicado';
-        savePost(post);
-        summary.failed++; log(`ERRO ${post.id}/${target}: claim não gravado`);
+      if (!(post.type === 'story' && post.media.length > 1)) {
+        await attemptUnit(post, target, r, { type: post.type, caption: post.caption || '', media: post.media }, creds, igId, summary, '');
         continue;
       }
-      const ctx = { stage: 'preparing' };
-      const creds = { id: client.page_id, token: page.token };
-      try {
-        const out = target === 'facebook'
-          ? await publishFacebook(post, creds, ctx)
-          : await publishInstagram(post, creds, igId, ctx);
-        r.status = 'published'; r.result = out; r.published_at = new Date().toISOString();
-        summary.published++; log(`OK ${post.id}/${target}`);
-      } catch (e) {
-        const ambiguous = ctx.stage === 'committing' && (e.network || e.transient);
-        r.status = ambiguous ? 'unknown' : 'failed';
-        r.error = ambiguous
-          ? `resposta incerta da Meta no envio final (${e.message}); conferir na rede antes de reagendar`
-          : `${e.message}${e.code ? ` (código ${e.code})` : ''}`;
-        summary[ambiguous ? 'unknown' : 'failed']++;
-        log(`${ambiguous ? 'ALERTA' : 'ERRO'} ${post.id}/${target}: ${e.code ? `código ${e.code}` : 'falha'}`);
+      // sequência de stories: um por vez, na ordem; se um falhar, para (não pula a ordem)
+      const items = (r.items ||= post.media.map(() => ({ status: 'pending', attempts: 0 })));
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (it.status === 'published') continue;
+        if (!['pending', 'failed'].includes(it.status) || it.attempts >= MAX_ATTEMPTS) break;
+        const st = await attemptUnit(post, target, it, { type: 'story', caption: '', media: [post.media[i]] }, creds, igId, summary, `#${i + 1}`);
+        if (st !== 'published') break;
       }
-      savePost(post);
-      if (!persist(`${r.status} ${post.id} ${target}`)) log(`ALERTA ${post.id}: resultado não gravado no GitHub`);
+      if (items.every((x) => x.status === 'published')) { r.status = 'published'; delete r.error; }
+      else if (items.some((x) => x.status === 'unknown')) { r.status = 'unknown'; r.error = 'um story ficou com estado incerto: conferir na rede antes de reagendar'; }
+      else if (items.some((x) => x.status === 'failed' && x.attempts >= MAX_ATTEMPTS)) { r.status = 'failed'; r.attempts = MAX_ATTEMPTS; r.error = 'um story falhou 3 vezes; os seguintes não foram publicados'; }
+      else { r.status = 'pending'; }
+      r.published_count = items.filter((x) => x.status === 'published').length;
+      savePost(post); persist(`seq ${r.status} ${post.id} ${target}`);
     }
   }
   log(`resumo: publicados=${summary.published} falhas=${summary.failed} incertos=${summary.unknown} perdidos=${summary.missed}`);

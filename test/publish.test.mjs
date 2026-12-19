@@ -34,6 +34,8 @@ sh(work, 'add', '-A'); sh(work, 'commit', '-qm', 'init'); sh(work, 'push', '-q',
 // ---- Meta simulada ----
 const calls = [];
 let failFinalOnce = false;
+let storyCalls = 0, failStoryAt = 0, chN = 0;
+const bodies = [];
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url);
   const p = u.pathname.replace(/^\/v[\d.]+/, '');
@@ -43,13 +45,23 @@ globalThis.fetch = async (url, init = {}) => {
   const body = init.body instanceof URLSearchParams ? Object.fromEntries(init.body) : init.body instanceof FormData ? Object.fromEntries([...init.body].map(([k, v]) => [k, typeof v === 'string' ? v : '<file>'])) : {};
   if (p === '/PAGE/photos') return body.published === 'false' ? ok({ id: 'ph1' }) : ok({ id: 'ph2', post_id: 'PAGE_ph2' });
   if (p === '/ph1') return ok({ images: [{ source: 'https://cdn.exemplo/x.jpg' }] });
-  if (p === '/PAGE/photo_stories') return ok({ success: true, post_id: 'st1' });
+  if (p === '/PAGE/photo_stories') {
+    storyCalls++;
+    if (storyCalls === failStoryAt) return new Response(JSON.stringify({ error: { message: 'story recusado', code: 100 } }), { status: 400 });
+    return ok({ success: true, post_id: 'st' + storyCalls });
+  }
+  if (p === '/PAGE/feed') { bodies.push(body); return ok({ id: 'PAGE_feed1' }); }
   if (p === '/PAGE/video_reels') return body.upload_phase === 'start' ? ok({ video_id: 'v1', upload_url: 'https://rupload.facebook.com/video-upload/v1' }) : ok({ success: true });
   if (p === '/video-upload/v1') return ok({ success: true });
   if (p === '/v1') return ok({ status: { video_status: 'ready' } });
-  if (p === '/IG/media') return body.upload_type === 'resumable' ? ok({ id: 'c1', uri: 'https://rupload.facebook.com/ig-api-upload/c1' }) : ok({ id: 'c2' });
+  if (p === '/IG/media') {
+    bodies.push({ ig: body });
+    if (body.media_type === 'CAROUSEL') return ok({ id: 'car1' });
+    if (body.is_carousel_item) return ok({ id: 'ch' + (++chN) });
+    return body.upload_type === 'resumable' ? ok({ id: 'c1', uri: 'https://rupload.facebook.com/ig-api-upload/c1' }) : ok({ id: 'c2' });
+  }
   if (p === '/ig-api-upload/c1') return ok({ success: true });
-  if (p === '/c1' || p === '/c2') return ok({ status_code: 'FINISHED' });
+  if (/^\/(c\d+|ch\d+|car\d+)$/.test(p)) return ok({ status_code: 'FINISHED' });
   if (p === '/IG/media_publish') {
     if (failFinalOnce) { failFinalOnce = false; throw new TypeError('socket caiu'); }
     return ok({ id: 'm1' });
@@ -116,6 +128,48 @@ assert.equal(read('p6').results.facebook?.status ?? 'pending', 'pending');
 
 // 7) validações
 assert.ok(validate({ type: 'post', targets: ['instagram'], media: ['media/cli/a.jpg'], scheduled_at: 'x', caption: '#a '.repeat(31) }).some((e) => /30 hashtags/.test(e)));
+
+// 8) carrossel (3 imagens) no Facebook e no Instagram
+const mk2 = (id, type, media, targets, extra = {}) => fs.writeFileSync(path.join(work, 'posts', `${id}.json`), JSON.stringify({
+  id, client: 'cli', type, targets, caption: 'legenda #x', media, scheduled_at: '2026-12-20T18:00:00-03:00', status: 'scheduled', results: {}, ...extra,
+}));
+const imgs = ['media/cli/a.jpg', 'media/cli/a.jpg', 'media/cli/a.jpg'];
+mk2('car', 'carousel', imgs, ['facebook', 'instagram']);
+bodies.length = 0;
+s = await run(env);
+assert.equal(read('car').status, 'published');
+const fbFeed = bodies.find((b) => b['attached_media[0]']);
+assert.ok(fbFeed && fbFeed['attached_media[2]'] && !fbFeed['attached_media[3]'], '3 fotos anexadas no Facebook');
+assert.equal(bodies.filter((b) => b.ig?.is_carousel_item).length, 3, '3 filhos no Instagram');
+assert.equal(bodies.filter((b) => b.ig?.media_type === 'CAROUSEL').length, 1);
+mk2('carv', 'carousel', ['media/cli/a.jpg', 'media/cli/r.mp4'], ['facebook']);
+await run(env);
+assert.match(read('carv').results.facebook.error, /só funciona no Instagram/);
+mk2('car1', 'carousel', ['media/cli/a.jpg'], ['instagram']);
+await run(env);
+assert.match(read('car1').results.instagram.error, /2 a 10/);
+
+// 9) sequência de stories: 3 imagens; o 2º falha na primeira vez no Facebook
+mk2('seq', 'story', imgs, ['facebook', 'instagram']);
+storyCalls = 0; failStoryAt = 2;
+s = await run(env);
+let seq = read('seq');
+assert.equal(seq.results.facebook.items[0].status, 'published');
+assert.equal(seq.results.facebook.items[1].status, 'failed');
+assert.equal(seq.results.facebook.items[2].status, 'pending', 'não pula a ordem depois de uma falha');
+assert.equal(seq.results.instagram.status, 'published', 'Instagram segue independente');
+assert.equal(seq.results.instagram.items.length, 3);
+assert.equal(seq.status, 'scheduled', 'ainda há tentativa pendente');
+failStoryAt = 0;
+const storyBefore = storyCalls;
+s = await run(env);
+seq = read('seq');
+assert.equal(storyCalls - storyBefore, 2, 'só o 2º e o 3º foram enviados; o 1º não repete');
+assert.equal(seq.results.facebook.status, 'published');
+assert.equal(seq.status, 'published');
+const after = storyCalls;
+await run(env);
+assert.equal(storyCalls, after, 'nada repetido');
 
 console.log('TODOS OS TESTES PASSARAM');
 console.log('chamadas simuladas à Meta:', calls.length);
