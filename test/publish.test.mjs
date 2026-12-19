@@ -1,0 +1,121 @@
+// Teste com a Meta simulada (a Meta de verdade não é alcançável daqui).
+// Roda: node test/publish.test.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { run, validate } from '../scripts/publish.mjs';
+
+const sh = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agendador-'));
+const remote = path.join(tmp, 'remote.git');
+const work = path.join(tmp, 'data');
+execFileSync('git', ['init', '--bare', '-q', remote]);
+execFileSync('git', ['clone', '-q', remote, work], { stdio: 'ignore' });
+sh(work, 'config', 'user.name', 't'); sh(work, 'config', 'user.email', 't@t');
+
+fs.mkdirSync(path.join(work, 'posts'));
+fs.mkdirSync(path.join(work, 'media/cli'), { recursive: true });
+fs.writeFileSync(path.join(work, 'media/cli/a.jpg'), Buffer.from('imagem'));
+fs.writeFileSync(path.join(work, 'media/cli/r.mp4'), Buffer.from('video'));
+fs.writeFileSync(path.join(work, 'clients.json'), JSON.stringify({ cli: { nome: 'Cliente', page_id: 'PAGE' } }));
+const mk = (id, type, media, targets, when) => fs.writeFileSync(path.join(work, 'posts', `${id}.json`), JSON.stringify({
+  id, client: 'cli', type, targets, caption: 'oi #teste', media: [media], scheduled_at: when, status: 'scheduled', results: {},
+}));
+mk('p1', 'post', 'media/cli/a.jpg', ['facebook', 'instagram'], '2026-12-20T18:00:00-03:00');
+mk('p2', 'reel', 'media/cli/r.mp4', ['facebook', 'instagram'], '2026-12-20T18:00:00-03:00');
+mk('p3', 'story', 'media/cli/a.jpg', ['facebook', 'instagram'], '2026-12-20T18:00:00-03:00');
+mk('futuro', 'post', 'media/cli/a.jpg', ['facebook'], '2026-12-25T18:00:00-03:00');
+mk('velho', 'post', 'media/cli/a.jpg', ['facebook'], '2026-12-10T18:00:00-03:00');
+mk('ruim', 'reel', 'media/cli/a.jpg', ['instagram'], '2026-12-20T18:00:00-03:00');
+sh(work, 'add', '-A'); sh(work, 'commit', '-qm', 'init'); sh(work, 'push', '-q', 'origin', 'HEAD');
+
+// ---- Meta simulada ----
+const calls = [];
+let failFinalOnce = false;
+globalThis.fetch = async (url, init = {}) => {
+  const u = new URL(url);
+  const p = u.pathname.replace(/^\/v[\d.]+/, '');
+  const method = init.method || 'GET';
+  calls.push(`${method} ${u.host}${p}`);
+  const ok = (o) => new Response(JSON.stringify(o), { status: 200 });
+  const body = init.body instanceof URLSearchParams ? Object.fromEntries(init.body) : init.body instanceof FormData ? Object.fromEntries([...init.body].map(([k, v]) => [k, typeof v === 'string' ? v : '<file>'])) : {};
+  if (p === '/PAGE/photos') return body.published === 'false' ? ok({ id: 'ph1' }) : ok({ id: 'ph2', post_id: 'PAGE_ph2' });
+  if (p === '/ph1') return ok({ images: [{ source: 'https://cdn.exemplo/x.jpg' }] });
+  if (p === '/PAGE/photo_stories') return ok({ success: true, post_id: 'st1' });
+  if (p === '/PAGE/video_reels') return body.upload_phase === 'start' ? ok({ video_id: 'v1', upload_url: 'https://rupload.facebook.com/video-upload/v1' }) : ok({ success: true });
+  if (p === '/video-upload/v1') return ok({ success: true });
+  if (p === '/v1') return ok({ status: { video_status: 'ready' } });
+  if (p === '/IG/media') return body.upload_type === 'resumable' ? ok({ id: 'c1', uri: 'https://rupload.facebook.com/ig-api-upload/c1' }) : ok({ id: 'c2' });
+  if (p === '/ig-api-upload/c1') return ok({ success: true });
+  if (p === '/c1' || p === '/c2') return ok({ status_code: 'FINISHED' });
+  if (p === '/IG/media_publish') {
+    if (failFinalOnce) { failFinalOnce = false; throw new TypeError('socket caiu'); }
+    return ok({ id: 'm1' });
+  }
+  if (p === '/m1') return ok({ permalink: 'https://instagram.com/p/xyz' });
+  return new Response(JSON.stringify({ error: { message: `rota não simulada ${p}`, code: 1 } }), { status: 400 });
+};
+
+const env = {
+  DATA_DIR: work, NOW_ISO: '2026-12-20T18:03:00-03:00', RETRY_DELAY_MS: '1', POLL_DELAY_MS: '1',
+  META_PAGE_TOKENS: JSON.stringify({ PAGE: { token: 'TKN', ig: 'IG' } }),
+};
+const read = (id) => JSON.parse(fs.readFileSync(path.join(work, 'posts', `${id}.json`), 'utf8'));
+
+// 1) primeira execução
+let s = await run(env);
+assert.equal(s.published, 6, 'p1,p2,p3 em fb+ig');
+assert.equal(read('p1').status, 'published');
+assert.equal(read('p2').results.instagram.status, 'published');
+assert.equal(read('p3').results.facebook.result.id, 'st1');
+assert.equal(read('p1').results.instagram.result.url, 'https://instagram.com/p/xyz');
+assert.equal(read('futuro').status, 'scheduled', 'futuro não publica');
+assert.equal(read('futuro').results.facebook, undefined);
+assert.equal(read('velho').results.facebook.status, 'missed', 'passou da tolerância');
+assert.equal(read('ruim').results.instagram.status, 'failed', 'reel com imagem é rejeitado antes de chamar a Meta');
+assert.match(read('ruim').results.instagram.error, /reel precisa de vídeo/);
+assert.equal(s.failed, 1); assert.equal(s.missed, 1);
+
+// 2) estado foi para o "remoto" (push)
+const check = path.join(tmp, 'check');
+execFileSync('git', ['clone', '-q', remote, check]);
+assert.equal(JSON.parse(fs.readFileSync(path.join(check, 'posts/p1.json'))).status, 'published');
+
+// 3) segunda execução não duplica nada
+const before = calls.length;
+s = await run(env);
+assert.equal(s.published, 0);
+assert.equal(calls.length - before, 0, 'nenhuma chamada nova à Meta');
+
+// 4) falha ambígua no envio final -> unknown, e nunca retenta sozinho
+mk('p4', 'post', 'media/cli/a.jpg', ['instagram'], '2026-12-20T18:00:00-03:00');
+failFinalOnce = true;
+s = await run(env);
+assert.equal(read('p4').results.instagram.status, 'unknown');
+const n = calls.length;
+await run(env);
+assert.equal(calls.length, n, 'unknown não é reenviado');
+
+// 5) execução interrompida (claim sem resultado) -> unknown, não reposta
+mk('p5', 'post', 'media/cli/a.jpg', ['facebook'], '2026-12-20T18:00:00-03:00');
+const p5 = read('p5'); p5.results.facebook = { status: 'publishing', attempts: 1 };
+fs.writeFileSync(path.join(work, 'posts/p5.json'), JSON.stringify(p5));
+const n2 = calls.length;
+s = await run(env);
+assert.equal(read('p5').results.facebook.status, 'unknown');
+assert.equal(calls.length, n2);
+
+// 6) dry-run não chama a Meta
+mk('p6', 'post', 'media/cli/a.jpg', ['facebook'], '2026-12-20T18:00:00-03:00');
+const n3 = calls.length;
+await run({ ...env, DRY_RUN: '1' });
+assert.equal(calls.length, n3);
+assert.equal(read('p6').results.facebook?.status ?? 'pending', 'pending');
+
+// 7) validações
+assert.ok(validate({ type: 'post', targets: ['instagram'], media: ['media/cli/a.jpg'], scheduled_at: 'x', caption: '#a '.repeat(31) }).some((e) => /30 hashtags/.test(e)));
+
+console.log('TODOS OS TESTES PASSARAM');
+console.log('chamadas simuladas à Meta:', calls.length);

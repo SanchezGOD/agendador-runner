@@ -1,0 +1,30 @@
+name: trocar-token
+# Roda à mão (Actions > trocar-token > Run workflow) sempre que conectar um cliente novo.
+# Troca o token curto da Meta por tokens de Página que não expiram e guarda no cofre (Secrets).
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trocar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SanchezGOD/agendador-posts
+          token: ${{ secrets.DATA_PAT }}
+          path: data
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Trocar token e guardar no cofre
+        env:
+          META_APP_ID: ${{ secrets.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_SHORT_TOKEN: ${{ secrets.META_SHORT_TOKEN }}
+          GH_TOKEN: ${{ secrets.DATA_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DATA_DIR: data
+        run: node scripts/trocar-token.mjs
