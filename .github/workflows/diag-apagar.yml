@@ -1,0 +1,25 @@
+name: diag-apagar
+on:
+  workflow_dispatch:
+    inputs:
+      media_id:
+        required: true
+      page_id:
+        required: true
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/diag-apagar.mjs
+        env:
+          MEDIA_ID: ${{ inputs.media_id }}
+          PAGE_ID: ${{ inputs.page_id }}
+          META_PAGE_TOKENS: ${{ secrets.META_PAGE_TOKENS }}
+          META_SHORT_TOKEN: ${{ secrets.META_SHORT_TOKEN }}
