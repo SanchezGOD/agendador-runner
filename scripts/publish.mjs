@@ -351,6 +351,7 @@ export async function run(env = process.env) {
     quiet: env.QUIET === '1',
   };
   CFG.graph = `https://graph.facebook.com/${CFG.version}`;
+  CFG.graphDelete = `https://graph.facebook.com/${env.GRAPH_DELETE_VERSION || 'v26.0'}`; // o DELETE de mídia do Instagram é recente: usa versão nova
   if (CFG.persist) {
     git(['config', 'user.name', 'agendador-bot']);
     git(['config', 'user.email', 'agendador-bot@users.noreply.github.com']);
@@ -396,7 +397,7 @@ export async function run(env = process.env) {
       for (const x of todo) {
         x.delete_attempts = (x.delete_attempts || 0) + 1;
         try {
-          await safe(() => call(`${CFG.graph}/${x.result.id}`, { method: 'DELETE', token: page.token }));
+          await safe(() => call(`${CFG.graphDelete}/${x.result.id}`, { method: 'DELETE', token: page.token }));
           x.deleted_at = new Date().toISOString();
           log(`apagado no ${target}: ${post.id}`);
         } catch (e) { errs.push(e.message); log(`ERRO ao apagar ${post.id}/${target}`); }
