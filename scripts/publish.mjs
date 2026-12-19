@@ -478,8 +478,8 @@ export async function loop(env = process.env, { minutes = 330, intervalMs = 2000
     }
     const s = await run({ ...env, QUIET: '1' });
     for (const k of Object.keys(total)) total[k] += s[k];
-    if (s.failed + s.unknown + s.missed > 0) break; // sai já: o GitHub avisa por e-mail e o próximo plantão assume
-    await new Promise((r) => setTimeout(r, intervalMs));
+    // falha de um item não derruba o plantão: o item é tentado de novo (máx. 3x) nas próximas voltas; espera mais antes de tentar outra vez
+    await new Promise((r) => setTimeout(r, s.failed > 0 ? Math.max(intervalMs, 60000) : intervalMs));
   }
   log(`plantão encerrado: publicados=${total.published} falhas=${total.failed} incertos=${total.unknown} perdidos=${total.missed}`);
   return total;
@@ -487,6 +487,6 @@ export async function loop(env = process.env, { minutes = 330, intervalMs = 2000
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const go = process.env.LOOP_MINUTES ? loop(process.env, { minutes: Number(process.env.LOOP_MINUTES) }) : run();
-  go.then((s) => { process.exit(s.failed + s.unknown + s.missed > 0 ? 1 : 0); })
+  go.then((s) => { process.exit(s.unknown + s.missed > 0 || (!process.env.LOOP_MINUTES && s.failed > 0) ? 1 : 0); })
     .catch((e) => { console.error('falha geral do robô:', e.message); process.exit(2); });
 }
