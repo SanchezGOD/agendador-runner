@@ -1,0 +1,29 @@
+name: importar
+on:
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch:
+concurrency:
+  group: importar
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  importar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SanchezGOD/agendador-posts
+          token: ${{ secrets.DATA_PAT }}
+          path: data
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Importar o que já está publicado nas contas (só leitura)
+        env:
+          META_PAGE_TOKENS: ${{ secrets.META_PAGE_TOKENS }}
+          DATA_DIR: data
+        run: node scripts/importar.mjs
