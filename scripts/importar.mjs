@@ -16,7 +16,7 @@ async function get(url, params, token) {
   u.searchParams.set('access_token', token);
   const res = await fetch(u);
   const json = await res.json().catch(() => ({}));
-  if (!res.ok || json.error) throw new Error(`código ${json.error?.code || res.status}`);
+  if (!res.ok || json.error) throw new Error(`código ${json.error?.code || res.status}${json.error?.error_subcode ? ` sub ${json.error.error_subcode}` : ''}${json.error?.code === 190 ? ` (${String(json.error.message || '').replace(/[A-Za-z0-9_-]{40,}/g, '***').slice(0, 160)})` : ''}`);
   return json;
 }
 async function listar(url, params, token, max = MAX_ITEMS) {
