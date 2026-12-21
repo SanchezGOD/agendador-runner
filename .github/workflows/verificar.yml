@@ -1,0 +1,28 @@
+name: verificar
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: 'ids dos posts separados por vírgula'
+        required: true
+permissions:
+  contents: read
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SanchezGOD/agendador-posts
+          token: ${{ secrets.DATA_PAT }}
+          path: data
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - env:
+          META_PAGE_TOKENS: ${{ secrets.META_PAGE_TOKENS }}
+          DATA_DIR: data
+          VERIFY_IDS: ${{ inputs.ids }}
+        run: node scripts/verificar.mjs
