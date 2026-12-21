@@ -8,6 +8,7 @@ concurrency:
   cancel-in-progress: false
 permissions:
   contents: read
+  actions: write
 jobs:
   publicar:
     runs-on: ubuntu-latest
@@ -22,9 +23,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Marcar a hora de início
+        run: echo "INICIO=$(date +%s)" >> "$GITHUB_ENV"
       - name: Plantão de publicação (fica de pé até ~5h30 e passa o bastão ao próximo)
         env:
           META_PAGE_TOKENS: ${{ secrets.META_PAGE_TOKENS }}
           DATA_DIR: data
           LOOP_MINUTES: '330'
         run: node scripts/publish.mjs
+      - name: Passar o bastão (inicia o próximo plantão na hora, sem depender do cron)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # só se este plantão durou mais de 10 min (evita laço de reinícios se algo quebrar logo no começo)
+          if [ $(( $(date +%s) - INICIO )) -gt 600 ]; then
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/publicar.yml/dispatches" -f ref=main
+          fi
