@@ -44,11 +44,12 @@ async function call(url, { method = 'GET', params = {}, form, headers = {}, body
   }
   let res;
   try {
-    res = await fetch(u, init);
+    res = await fetch(u, { ...init, signal: AbortSignal.timeout(Number(process.env.FETCH_TIMEOUT_MS || 90000)) });
   } catch (e) {
     throw new MetaError(`rede: ${e.message}`, { network: true });
   }
-  const text = await res.text();
+  let text;
+  try { text = await res.text(); } catch (e) { throw new MetaError(`rede: ${e.message}`, { network: true }); }
   let json;
   try { json = JSON.parse(text); } catch { json = { raw: text }; }
   if (!res.ok || json.error) {
